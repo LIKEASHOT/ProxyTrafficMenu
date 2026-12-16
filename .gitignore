@@ -1,0 +1,13 @@
+.DS_Store
+build/
+*.app/
+*.zip
+*.log
+*.json
+*.yaml
+*.yml
+*.pem
+.env*
+__pycache__/
+*.pyc
+*.bak
