@@ -15,11 +15,30 @@ struct Directions: Codable {
     down += value.down
   }
 }
+enum BillingRate: Int, CaseIterable {
+  case half = 1
+  case standard = 2
+  case oneAndHalf = 3
+  case double = 4
+  case triple = 6
+  case five = 10
+  static let key = "ReferenceRateInHalves"
+  static var current: BillingRate {
+    BillingRate(rawValue: UserDefaults.standard.integer(forKey: key)) ?? .standard
+  }
+  var label: String { "×" + String(format: "%g", Double(rawValue) / 2) }
+  func estimate(_ bytes: Int64) -> Int64 {
+    let (whole, overflow) = (bytes / 2).multipliedReportingOverflow(by: Int64(rawValue))
+    let (result, carry) = whole.addingReportingOverflow(
+      bytes % 2 == 0 ? 0 : Int64((rawValue + 1) / 2))
+    return overflow || carry ? .max : result
+  }
+}
 struct IntervalUsage: Codable {
   var start: Int64, end: Int64
   var local: Directions, billed: Directions
   var gaps: Int, unassigned: Int64
-  var difference: Int64 { billed.total - 2 * local.total }
+  func difference(at rate: BillingRate) -> Int64 { billed.total - rate.estimate(local.total) }
 }
 struct BillingTracker {
   var last: (String, SubscriptionReading, Int64)?
@@ -920,6 +939,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     parent.submenu = sub
     menu.addItem(parent)
   }
+  @objc func chooseRate(_ sender: NSMenuItem) {
+    guard let rate = BillingRate(rawValue: sender.tag) else { return }
+    UserDefaults.standard.set(rate.rawValue, forKey: BillingRate.key)
+  }
   func showDetails(_ e: Entry) {
     let parent = NSMenuItem(title: "上传、下载与对账", action: nil, keyEquivalent: "")
     let sub = NSMenu()
@@ -944,7 +967,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
       row("\(p.0) · \(p.1)   ↑\(format(p.2.up))  ↓\(format(p.2.down))")
     }
     sub.addItem(.separator())
-    row("按订阅读数刷新时间对账 · 参考倍率 ×2")
+    let rate = BillingRate.current
+    let selector = sub.addItem(withTitle: "参考计费倍率 " + rate.label, action: nil, keyEquivalent: "")
+    let choices = NSMenu()
+    for value in BillingRate.allCases {
+      let option = choices.addItem(
+        withTitle: value.label, action: #selector(chooseRate(_:)), keyEquivalent: "")
+      option.target = self
+      option.tag = value.rawValue
+      option.state = value == rate ? .on : .off
+    }
+    selector.submenu = choices
+    selector.isEnabled = true
+    row("按当前倍率对比各期扣量与本机估算值")
     if let base = collector.tracker.last {
       row("本期起点 " + stamp(base.2))
     } else {
@@ -958,7 +993,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         row(
           "本机 ↑\(format(v.local.up)) ↓\(format(v.local.down)) · 订阅 ↑\(format(v.billed.up)) ↓\(format(v.billed.down))"
         )
-        row("扣量减本机两倍 " + format(v.difference) + " · 未归类（含直连可能）" + format(v.unassigned))
+        row(
+          "扣量减估算值（" + rate.label + "）" + format(v.difference(at: rate)) + " · 未归类（含直连可能）"
+            + format(v.unassigned))
       }
     }
     parent.submenu = sub
@@ -1047,7 +1084,10 @@ if CommandLine.arguments.contains("--dns-observe") {
   b.local = pair
   b.gaps = 1
   let w = b.observe("a", reading(120), 121)!
-  precondition(w.difference == 0 && w.gaps == 1 && w.local.total == 30)
+  precondition(w.difference(at: .standard) == 30 && w.difference(at: .half) == 45)
+  precondition(BillingRate.allCases.map { $0.estimate(10) } == [5, 10, 15, 20, 30, 50])
+  precondition(BillingRate.half.estimate(3) == 2 && BillingRate.standard.estimate(.max) == .max)
+  precondition(w.difference(at: .double) == 0 && w.gaps == 1 && w.local.total == 30)
   precondition(b.observe("b", reading(130), 130) == nil)
   precondition(b.observe("b", reading(125), 135) == nil)
   print("PASS, deltas, duplicates, DIRECT, stale, profile, reset, billing, gaps")
